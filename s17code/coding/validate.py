@@ -62,12 +62,17 @@ def summarise(result: dict[str, Any]) -> dict[str, Any]:
     """Flatten a validator run into something a planner can act on."""
     findings = result.get("findings") or []
     blockers = [f for f in findings if f.get("severity") == "blocker"]
+    executed = bool(result.get("executed", True)) or bool(result.get("commands_run", 0) > 0)
+    reproduced_any = any(f.get("reproduced") for f in findings)
+    
+    # A validator that found nothing AND ran nothing is an untested artifact, not a pass.
+    passed = bool(result.get("passed")) and not blockers and (executed or reproduced_any)
+
     return {
-        "passed": bool(result.get("passed")) and not blockers,
+        "passed": passed,
         "blockers": len(blockers),
         "findings": findings,
         "summary": result.get("summary", ""),
-        # The planner reads this: a validator that found nothing AND ran nothing
-        # is not a pass, it is an untested artifact.
-        "reproduced_any": any(f.get("reproduced") for f in findings),
+        "reproduced_any": reproduced_any,
+        "executed": executed,
     }
