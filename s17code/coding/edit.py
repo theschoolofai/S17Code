@@ -35,11 +35,18 @@ class EditLedger:
 
     read: set[str] = field(default_factory=set)
 
+    def _norm(self, relative: str) -> str:
+        r = str(relative).replace("\\", "/")
+        while r.startswith("./"):
+            r = r[2:]
+        return r.lstrip("/")
+
     def record_read(self, relative: str) -> None:
-        self.read.add(str(relative))
+        self.read.add(self._norm(relative))
 
     def require_read(self, relative: str) -> None:
-        if str(relative) not in self.read:
+        norm = self._norm(relative)
+        if norm not in self.read:
             raise EditError(
                 f"cannot edit {relative} before reading it. "
                 "Read the file first: editing from memory rewrites code you never saw."

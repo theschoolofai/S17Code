@@ -42,21 +42,31 @@ def protected_patterns() -> tuple[str, ...]:
 
 def is_protected(relative: str, patterns: tuple[str, ...] | None = None) -> str | None:
     """Return the pattern that protects this path, or None."""
-    # NB: not lstrip("./") — that strips any leading "." or "/" characters, so
-    # ".github/workflows" would become "github/workflows" and every dotted path
-    # would quietly escape the guard.
     rel = str(relative).replace(os.sep, "/")
     while rel.startswith("./"):
         rel = rel[2:]
     rel = rel.lstrip("/")
-    for pattern in patterns or protected_patterns():
-        # fnmatch does not treat "/" specially, so "**/x" needs a plain tail check too.
-        if fnmatch.fnmatch(rel, pattern) or fnmatch.fnmatch("/" + rel, "/" + pattern):
-            return pattern
-        if pattern.startswith("**/") and fnmatch.fnmatch(rel.rsplit("/", 1)[-1], pattern[3:]):
-            return pattern
-        if pattern.endswith("/**") and (rel == pattern[:-3] or rel.startswith(pattern[:-3] + "/")):
-            return pattern
+
+    # Normalize parent path traversals (e.g. "s17code/../conftest.py" -> "conftest.py")
+    norm = os.path.normpath(rel).replace("\\", "/")
+    while norm.startswith("./"):
+        norm = norm[2:]
+    norm = norm.lstrip("/")
+
+    # Path traversal attempting to escape workspace root is refused
+    if norm.startswith("../") or norm == "..":
+        return "path_traversal"
+
+    pats = patterns or protected_patterns()
+    for candidate in (rel, norm):
+        for pattern in pats:
+            # fnmatch does not treat "/" specially, so "**/x" needs a plain tail check too.
+            if fnmatch.fnmatch(candidate, pattern) or fnmatch.fnmatch("/" + candidate, "/" + pattern):
+                return pattern
+            if pattern.startswith("**/") and fnmatch.fnmatch(candidate.rsplit("/", 1)[-1], pattern[3:]):
+                return pattern
+            if pattern.endswith("/**") and (candidate == pattern[:-3] or candidate.startswith(pattern[:-3] + "/")):
+                return pattern
     return None
 
 

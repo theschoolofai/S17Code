@@ -106,15 +106,22 @@ def _check(argv: list[str]) -> None:
         if argument in FORBIDDEN_ARGS and program in {"pip", "uv"}:
             raise CommandError(f"{argument!r} is refused for {program}")
     if program == "git":
-        # `git -c ...`, `--upload-pack` and friends can run arbitrary programs.
+        # `git -c ...`, `--exec-path`, `-C`, `--upload-pack` and friends can run arbitrary programs or escape workspace.
+        for arg in argv[1:]:
+            arg_lower = arg.lower()
+            if (arg.startswith("-c") or arg.startswith("-C") or arg_lower.startswith("--config") or
+                arg_lower.startswith("--exec-path") or arg.startswith("-C") or
+                "upload-pack" in arg_lower or "receive-pack" in arg_lower or
+                arg_lower.startswith("--html-path") or arg_lower.startswith("--man-path") or
+                arg_lower.startswith("--info-path")):
+                raise CommandError(f"git config, directory, or path override {arg!r} can execute programs or alter workspace context; refused")
+
         subcommand = next((a for a in argv[1:] if not a.startswith("-")), "")
         if subcommand not in GIT_SUBCOMMANDS:
             raise CommandError(
                 f"git {subcommand or '(none)'} is refused. Allowed: "
                 f"{', '.join(GIT_SUBCOMMANDS)}."
             )
-        if any(a.startswith("-c") or "upload-pack" in a or "receive-pack" in a for a in argv[1:]):
-            raise CommandError("git config and pack overrides can execute programs; refused")
 
 
 def run_command(workspace: Workspace, command: str | list[str], *,
