@@ -7,12 +7,23 @@ from datetime import UTC, datetime
 from typing import Any, Awaitable, Callable
 
 from s17code.core.memory import MemoryScope
+from s17code.economics.pricing import Pricing
 
 from .governor import AutonomyGovernor
 from .models import EventEnvelope, Subscription
 from .store import EventStore
 
 TextLLM = Callable[[str, str], Awaitable[dict[str, Any]]]
+
+
+def _default_pricing() -> Pricing | None:
+    """The shipped price table, or None when a deployment ships no config."""
+    try:
+        from s17code.economics.config import EconomicsConfig
+
+        return EconomicsConfig.load().pricing
+    except Exception:
+        return None
 
 
 def _json_object(text: str) -> dict[str, Any]:
@@ -25,17 +36,70 @@ def _json_object(text: str) -> dict[str, Any]:
     return value
 
 
-def _spend_of(reply: dict[str, Any]) -> float:
-    """What the gate itself cost. Deciding not to act is not free."""
-    total = 0.0
-    for call in reply.get("metered_calls", []) or []:
-        if not isinstance(call, dict):
-            continue
-        try:
-            total += float(call.get("cost_usd") or call.get("usd") or 0.0)
-        except (TypeError, ValueError):
-            continue
-    return total
+def _number(value: Any) -> float | None:
+    """A usable float, or None. Absent usage is not the same fact as zero cost."""
+    if value is None or isinstance(value, bool):
+        return None
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return None
+
+
+def _spend_of(reply: dict[str, Any], pricing: Pricing | None = None) -> float:
+    """What the gate itself cost. Deciding not to act is not free.
+
+    A reply reaches here in one of three shapes, and the ledger has to read all
+    of them or the triage ceiling silently stops being a ceiling:
+
+    * a controller-metered reply carries ``metered_calls``;
+    * :meth:`BudgetedGateway.complete` carries a priced ``cost``;
+    * :meth:`GatewayClient.complete` — the callable the routes actually pass —
+      carries neither, only the token counts the gateway measured. Those are
+      priced here with the same table every other call in this codebase uses.
+    """
+    calls = reply.get("metered_calls")
+    if isinstance(calls, list) and calls:
+        total = 0.0
+        for call in calls:
+            if not isinstance(call, dict):
+                continue
+            amount = _number(call.get("cost_usd"))
+            if amount is None:
+                amount = _number(call.get("usd"))
+            total += amount or 0.0
+        return total
+
+    cost = _number(reply.get("cost"))
+    if cost is not None:
+        return cost
+
+    if pricing is None:
+        return 0.0
+    input_tokens = _number(reply.get("input_tokens"))
+    output_tokens = _number(reply.get("output_tokens"))
+    if input_tokens is None and output_tokens is None:
+        return 0.0
+    return pricing.cost(reply.get("model"),
+                        input_tokens=int(input_tokens or 0),
+                        output_tokens=int(output_tokens or 0))
+
+
+def _run_spend_of(result: dict[str, Any]) -> float:
+    """What a dispatched run cost.
+
+    ``AgentRuntime.run`` reports its ledger under ``budget`` (the
+    :meth:`RunBudget.snapshot` the controller wrote); it has never returned a
+    top-level ``spend_usd``. Reading only the latter charged every autonomous
+    run to the window at $0, so ``daily_budget`` never refused anything.
+    """
+    direct = _number(result.get("spend_usd"))
+    if direct is not None:
+        return direct
+    budget = result.get("budget")
+    if isinstance(budget, dict):
+        return _number(budget.get("spent")) or 0.0
+    return 0.0
 
 
 class AutonomousEventEngine:
@@ -46,10 +110,16 @@ class AutonomousEventEngine:
     """
 
     def __init__(self, store: EventStore, runtime: Any, *, max_concurrent: int = 4,
-                 governor: AutonomyGovernor | None = None) -> None:
+                 governor: AutonomyGovernor | None = None, pricing: Pricing | None = None) -> None:
         self.store, self.runtime = store, runtime
         self.max_concurrent = max_concurrent
         self.governor = governor or AutonomyGovernor(store)
+        # The triage gate is an ordinary unbudgeted gateway call, so nothing
+        # upstream prices it. Load the same table the budget controller uses so
+        # the cost of being awake is a real number rather than a constant zero.
+        # A deployment with no economics config still runs; it simply cannot
+        # enforce a triage budget, which is the pre-existing behaviour.
+        self.pricing = pricing if pricing is not None else _default_pricing()
         # One semaphore for the engine, not one per call. Constructing it inside
         # process() bounded fan-out across subscriptions for a single event and
         # bounded nothing at all across concurrent events, which is exactly the
@@ -110,7 +180,7 @@ class AutonomousEventEngine:
                 )
                 reply = await llm(json.dumps({"subscription": subscription.model_dump(mode="json"),
                                               "event": event.model_dump(mode="json")}), system)
-                triage_cost = _spend_of(reply)
+                triage_cost = _spend_of(reply, self.pricing)
                 self.governor.record(subscription.id, kind="triage", usd=triage_cost, now=now)
 
                 raw = _json_object(str(reply.get("text", "")))
@@ -147,7 +217,7 @@ class AutonomousEventEngine:
                     # count=0: admit_run already claimed this run's slot. Only
                     # the spend is still unknown until the run has finished.
                     self.governor.record(subscription.id, kind="run",
-                                         usd=float(result.get("spend_usd") or 0.0), now=now,
+                                         usd=_run_spend_of(result), now=now,
                                          count=0)
                     decision.update(run_id=result["run_id"], run_status=result["status"], acted=True)
                 self.store.add_decision(event.source, event.id, decision)
