@@ -24,6 +24,8 @@ from datetime import date as _date
 from typing import Any
 from urllib.parse import urlparse
 
+from .urlguard import UnsafeURL, public_http_url
+
 # A capability worker may report that it ran but could not obtain what was
 # asked of it. These two optional result keys are the declared, registry-owned
 # way to say so; the planner's evidence review reads them generically.
@@ -40,6 +42,13 @@ def _check_format(label: str, format_name: str, value: Any) -> None:
         parsed = urlparse(value)
         if parsed.scheme not in {"http", "https"} or not parsed.netloc:
             raise CapabilityError(f"{label} must be an absolute http(s) URL")
+        # "Absolute http(s)" was never the whole rule. A capability that accepts
+        # a URL accepts it from a model reading untrusted text, and loopback,
+        # RFC1918 and the cloud metadata address are all absolute http URLs.
+        try:
+            public_http_url(value, label=label)
+        except UnsafeURL as error:
+            raise CapabilityError(str(error)) from None
         return
     if format_name == "iso_date":
         try:

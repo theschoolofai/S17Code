@@ -22,6 +22,8 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 import httpx
 from ddgs import DDGS
 
+from .urlguard import resolve_public_host
+
 
 class _TextExtractor(HTMLParser):
     def __init__(self) -> None:
@@ -263,13 +265,30 @@ def date_shift(value: str, days: int) -> dict:
             "weekday": shifted.strftime("%A")}
 
 
+#: How many redirects fetch_url will follow, checking the destination of each.
+MAX_REDIRECTS = 5
+
+
 async def fetch_url(url: str, *, max_chars: int = 60_000) -> dict:
     parsed = urlparse(url)
     if parsed.scheme not in {"http", "https"}:
         raise ValueError("fetch_url permits only http(s)")
-    async with httpx.AsyncClient(timeout=30, follow_redirects=True,
+    # Redirects are followed by hand so that every hop is checked. With
+    # follow_redirects=True only the URL the caller typed is ever inspected,
+    # and a public address that answers 302 to 169.254.169.254 is the ordinary
+    # way around a check that looks only at the first one.
+    await resolve_public_host(url, label="fetch_url")
+    async with httpx.AsyncClient(timeout=30, follow_redirects=False,
                                  headers={"User-Agent": "GLC-S17/0.3 educational-agent"}) as client:
-        response = await client.get(url)
+        target = url
+        for _hop in range(MAX_REDIRECTS):
+            response = await client.get(target)
+            if not response.is_redirect or response.next_request is None:
+                break
+            target = str(response.next_request.url)
+            await resolve_public_host(target, label="fetch_url redirect")
+        else:
+            raise ValueError(f"fetch_url gave up after {MAX_REDIRECTS} redirects")
         response.raise_for_status()
     content_type = response.headers.get("content-type", "")
     if "html" in content_type:
