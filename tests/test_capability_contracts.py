@@ -20,6 +20,7 @@ from s17code.capabilities import (
     generic_evidence,
     project_evidence,
 )
+from s17code.core.memory.embeddings import DeterministicEmbedder
 
 
 def test_a_url_argument_is_validated_because_it_declared_a_format() -> None:
@@ -134,7 +135,7 @@ def test_every_registered_capability_has_a_worker_and_every_worker_is_registered
     async def never(prompt: str, system: str):  # noqa: ANN202, ARG001
         raise AssertionError("the probe must not reach a model")
 
-    runtime = runtime_module.AgentRuntime()
+    runtime = runtime_module.AgentRuntime(memory_embedder=DeterministicEmbedder(128))
     runtime_module.LiveGraphExecutor = _Probe
     try:
         with pytest.raises(_Stop):
@@ -146,4 +147,15 @@ def test_every_registered_capability_has_a_worker_and_every_worker_is_registered
         assert registered - captured == set(), f"capabilities with no worker: {registered - captured}"
     finally:
         runtime_module.LiveGraphExecutor = original_executor
+        runtime.close()
+
+
+def test_agent_runtime_accepts_an_injected_memory_embedder(tmp_path) -> None:
+    """Runtime-level tests can stay offline instead of requiring Ollama."""
+    from s17code.runtime import AgentRuntime
+
+    runtime = AgentRuntime(tmp_path / "state", memory_embedder=DeterministicEmbedder(128))
+    try:
+        assert runtime.memory.embedder.fingerprint == "deterministic:128"
+    finally:
         runtime.close()
