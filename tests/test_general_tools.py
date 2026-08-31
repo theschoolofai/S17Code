@@ -61,6 +61,24 @@ def test_query_csv_joins_and_aggregates_without_write_authority(monkeypatch, tmp
         query_csv(["left.csv"], "DROP TABLE left")
 
 
+def test_query_csv_gives_colliding_stems_distinct_addressable_tables(monkeypatch, tmp_path):
+    monkeypatch.setenv("S17_SANDBOX_ROOT", str(tmp_path))
+    (tmp_path / "sales-q1.csv").write_text("id,value\na,1\n")
+    (tmp_path / "sales_q1.csv").write_text("id,value\nb,2\n")
+    (tmp_path / "region_b").mkdir()
+    (tmp_path / "region_b/sales q1.csv").write_text("id,value\nc,3\n")
+
+    result = query_csv(["sales-q1.csv", "sales_q1.csv", "region_b/sales q1.csv"],
+                       "SELECT 1")
+    tables = [entry["table"] for entry in result["files"]]
+    assert tables == ["sales_q1", "sales_q1_2", "sales_q1_3"]
+
+    union = " UNION ALL ".join(f'SELECT id, value FROM "{table}"' for table in tables)
+    rows = query_csv(["sales-q1.csv", "sales_q1.csv", "region_b/sales q1.csv"],
+                     f"{union} ORDER BY id")["rows"]
+    assert rows == [{"id": "a", "value": 1}, {"id": "b", "value": 2}, {"id": "c", "value": 3}]
+
+
 def test_registry_validates_generic_tool_contracts():
     registry = default_registry()
     assert registry.validate("write_file", {"path": "x.txt", "content": "x"})["overwrite"] is False

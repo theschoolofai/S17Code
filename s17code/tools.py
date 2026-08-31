@@ -202,10 +202,17 @@ def query_csv(files: list[str], sql: str) -> dict:
         raise ValueError("query_csv rejected a non-read-only SQL operation")
     connection = sqlite3.connect(":memory:")
     loaded: list[dict] = []
+    taken: set[str] = set()
     try:
         for relative in files:
             path = sandbox_path(relative)
-            table = re.sub(r"\W+", "_", path.stem).strip("_") or "data"
+            base = re.sub(r"\W+", "_", path.stem).strip("_") or "data"
+            table = base
+            attempt = 2
+            while table in taken:
+                table = f"{base}_{attempt}"
+                attempt += 1
+            taken.add(table)
             with path.open(newline="", encoding="utf-8-sig") as handle:
                 reader = csv.DictReader(handle)
                 fieldnames = reader.fieldnames or []
