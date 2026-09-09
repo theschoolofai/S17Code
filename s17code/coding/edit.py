@@ -144,6 +144,9 @@ def copy_within_workspace(workspace, ledger, source: str, destination: str,
     workspace and it still refuses to clobber, because silently replacing a file
     is the thing read-before-edit exists to prevent.
     """
+    # Copying is exempt from read-before-edit, but not from the guard: writing
+    # a protected path is writing it, whatever the bytes came from.
+    guard_path(destination, action="copy to")
     src = workspace.resolve(source)
     dst = workspace.resolve(destination)
     if not src.is_file():
