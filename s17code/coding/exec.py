@@ -99,9 +99,14 @@ def _check(argv: list[str]) -> None:
             f"{program!r} is not an allowed command. Allowed: {', '.join(allowlist())}. "
             "The agent runs the tests; it does not get a shell."
         )
+    # `python -c "..."` is a shell by another name, and so is `-cCODE`: the same
+    # flag with its value fused on, which no separate token check ever sees.
+    runs_python = program.startswith("python") or (
+        program in {"uv", "uvx"}
+        and any(os.path.basename(a).startswith("python") for a in argv[1:])
+    )
     for argument in argv[1:]:
-        # `python -c "..."` is a shell by another name.
-        if program.startswith("python") and argument == "-c":
+        if runs_python and argument.startswith("-c"):
             raise CommandError("python -c is refused: it is an unbounded shell")
         if argument in FORBIDDEN_ARGS and program in {"pip", "uv"}:
             raise CommandError(f"{argument!r} is refused for {program}")
