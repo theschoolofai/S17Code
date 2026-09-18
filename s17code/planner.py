@@ -8,6 +8,7 @@ terminal semantics before a patch can reach the durable executor.
 from __future__ import annotations
 
 import json
+import os
 import re
 from collections.abc import Awaitable, Callable
 from dataclasses import replace
@@ -477,10 +478,32 @@ class GeneralAgentPlanner:
     # reasoning about a mutilated input.
     REVIEW_CLIP_CHARS = 60_000
 
+    # ...but a per-outcome ceiling is not a prompt ceiling. A wide research graph
+    # multiplies it: thirteen researcher nodes, each carrying the full text of
+    # the pages it read, produced a 604,780-character review prompt (~151k
+    # tokens). At that size the reviewer stops returning its own schema at all,
+    # the patch is rejected as "evidence review must return ready:boolean and
+    # missing:array", and a run with thirteen good outcomes dies. So the review
+    # gets a TOTAL budget too, shared out across the completed outcomes, and
+    # never squeezes any single one below what the lesson above bought.
+    REVIEW_TOTAL_CHARS = 150_000
+    REVIEW_MIN_CHARS = 8_000
+
+    def _review_share(self, completed: int) -> int:
+        """Per-outcome clip: the full ceiling while it fits, an equal share after."""
+        total = int(os.getenv("S17_REVIEW_TOTAL_CHARS", str(self.REVIEW_TOTAL_CHARS)))
+        ceiling = int(os.getenv("S17_REVIEW_CLIP_CHARS", str(self.REVIEW_CLIP_CHARS)))
+        if completed <= 0:
+            return ceiling
+        return max(self.REVIEW_MIN_CHARS, min(ceiling, total // completed))
+
     def _review_prompt(self, graph: GraphSnapshot) -> str:
-        completed = [{"id": node_id, "capability": node["skill"], "arguments": node["input"],
-                      "outcome": _clip(node.get("result"), chars=self.REVIEW_CLIP_CHARS)}
-                     for node_id, node in graph.nodes.items() if node["state"] == "succeeded"]
+        succeeded = [node_id for node_id, node in graph.nodes.items() if node["state"] == "succeeded"]
+        share = self._review_share(len(succeeded))
+        completed = [{"id": node_id, "capability": graph.nodes[node_id]["skill"],
+                      "arguments": graph.nodes[node_id]["input"],
+                      "outcome": _clip(graph.nodes[node_id].get("result"), chars=share)}
+                     for node_id in succeeded]
         # "Which capabilities gather evidence?" is a question about a class of
         # capability, so it is answered by a declared family rather than by a
         # literal set of names that goes stale as soon as somebody adds one.
